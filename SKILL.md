@@ -1,6 +1,6 @@
 ---
 name: telegram-publisher
-description: Publish content to Telegram channels, groups, or chats via Telegram Web. Supports Markdown formatting and file attachments. Use when the user wants to post, publish, or send messages to Telegram, or mentions "发布到 Telegram", "Telegram 发送", or "post to Telegram".
+description: This skill should be used when the user asks to "发布到 Telegram", "发送到 Telegram", "post to Telegram", "schedule Telegram message", "定时发布 Telegram", or needs Telegram Web publishing with text/images and scheduled delivery.
 ---
 
 # Telegram Publisher
@@ -48,15 +48,18 @@ if (box) {
 return 'Failed';
 })()"
 
-# 3. Press Enter → Select date → Confirm
+# 3. Press Enter → Select date (7 days later) → Confirm
 agent-browser press Enter
 sleep 1
-# Click date (e.g., 19th)
-agent-browser snapshot -i | grep 'button "19"'
-agent-browser click @eXX  # Replace XX with actual ref
-# Click confirm button
-agent-browser snapshot -i | grep 'Send.*at'
-agent-browser click @eYY  # Replace YY with actual ref
+# ⚠️ IMPORTANT: MUST select date FIRST, then click confirm
+# Calculate date: today + 7 days
+# Click date (e.g., if today is 4th, click 11th)
+DATE_REF=$(agent-browser snapshot -i | grep 'button "11"' | grep -o '@e[0-9]*')
+agent-browser click $DATE_REF
+sleep 1
+# Verify button shows future date (e.g., "Send on Mar 11"), then click
+CONFIRM_REF=$(agent-browser snapshot -i | grep 'Send on' | grep -o '@e[0-9]*' | head -1)
+agent-browser click $CONFIRM_REF
 ```
 
 **Why this is faster:**
@@ -81,8 +84,31 @@ After first login, all future uses will be automatic.
 - URL: `https://web.telegram.org/a/#-1001846396758_scheduled`
 - This publishes to the scheduled messages queue
 - Messages can be reviewed before publishing
+- **Default schedule**: 7 days from today (选择当前日期 +7 天)
 
 To change target, replace the chat ID in the URL.
+
+## Hard Rules (Must Follow)
+
+1. **Never use global paste hotkeys via AppleScript**:
+   - Do NOT run `osascript ... keystroke "v" using command down` for image upload.
+   - This can paste into unrelated apps (notes, terminal, editor) if browser is not frontmost.
+2. **Only paste through browser automation**:
+   - Click Telegram composer first, then run `agent-browser press Meta+v`.
+   - This keeps input scoped to Telegram Web.
+3. **Always operate in the correct target before sending**:
+   - Ensure URL is `https://web.telegram.org/a/#-1001846396758_scheduled`.
+   - If not in scheduled queue, click `Open scheduled messages` and re-check URL.
+4. **Always validate after send/edit**:
+   - Confirm message has expected blank lines.
+   - Confirm media is real image content (not only link preview thumbnail).
+   - Confirm no duplicate drafts remain.
+5. **Use message-level menu for edits, not header menu**:
+   - `More actions` in channel header opens channel settings/actions.
+   - For scheduled draft edits, open message context menu (`right-click` draft) and click `Edit`.
+6. **Avoid long chained commands during interactive steps**:
+   - Do not combine many `agent-browser click ... && ...` actions in one command.
+   - Run step-by-step to avoid stuck processes and mis-click side effects.
 
 ## Instructions
 
@@ -138,6 +164,39 @@ agent-browser --headed open https://web.telegram.org/a/#-1001846396758_scheduled
 ```
 
 Wait for user to scan QR code if login is required.
+
+### Step 2.1: Resolve target channel reliably (Required for custom targets)
+
+Telegram Web may drop hash and land on `/a/`. Always re-resolve target with verification.
+
+```bash
+# 1) Try direct scheduled URL first
+TARGET_ID="-1001407174982"  # replace
+agent-browser open "https://web.telegram.org/a/#${TARGET_ID}_scheduled"
+sleep 1
+agent-browser get url
+
+# 2) If URL is still /a/ (hash dropped), recover with search
+# Search by channel name (preferred) or known ID/name keyword
+agent-browser snapshot -i | grep 'textbox "Search"'
+agent-browser click @eXX
+agent-browser fill @eXX "404 KIDS SEE GHOSTS"   # replace with real channel name
+sleep 1
+
+# 3) Click channel card entry (not message preview)
+agent-browser snapshot -i
+agent-browser click @eYY
+sleep 1
+
+# 4) Open scheduled queue from channel composer area
+agent-browser snapshot -i | grep 'Open scheduled messages'
+agent-browser click @eZZ
+sleep 1
+agent-browser get url
+```
+
+Required pass condition:
+- URL must contain `#<TARGET_ID>_scheduled` before any send/edit operation.
 
 ### Step 3: Send message with proper formatting
 
@@ -221,6 +280,131 @@ agent-browser click $SCHEDULE_REF
 - Direct typing with `agent-browser type` loses line breaks
 - Telegram Web uses `contenteditable` div, not textarea
 - Setting `innerHTML` with `<br>` tags preserves formatting
+
+**METHOD 3: Image + Caption Publishing** (Use for posts with images)
+
+Use this method when user provides an image path and message text:
+
+```bash
+# 1. Click composer to avoid stale focus
+REF=$(agent-browser snapshot -i | grep 'textbox "Broadcast"' | grep -o '@e[0-9]*')
+agent-browser click $REF
+
+# 2. Put image into clipboard (binary only, no keypress here)
+IMG="/absolute/path/to/image.png"
+osascript -e 'set the clipboard to (read (POSIX file "'"$IMG"'") as «class PNGf»)'
+
+# 3. Paste image INSIDE Telegram only
+agent-browser press Meta+v
+
+# 4. Verify attachment editor appears
+agent-browser snapshot -i | grep -E 'Cancel attachments|Add a caption|Next'
+
+# 5. Fill caption with explicit blank lines
+CAPTION_REF=$(agent-browser snapshot -i | grep 'textbox "Add a caption...' | grep -o '@e[0-9]*')
+agent-browser fill $CAPTION_REF "Title
+https://example.com
+
+Paragraph 1...
+
+Paragraph 2...
+
+#tools"
+
+# 6. Click Next and schedule
+NEXT_REF=$(agent-browser snapshot -i | grep 'button "Next"' | grep -o '@e[0-9]*')
+agent-browser click $NEXT_REF
+DATE_REF=$(agent-browser snapshot -i | grep 'button "11"' | grep -o '@e[0-9]*')
+agent-browser click $DATE_REF
+CONFIRM_REF=$(agent-browser snapshot -i | grep 'Send on' | grep -o '@e[0-9]*' | head -1)
+agent-browser click $CONFIRM_REF
+```
+
+Notes:
+- `agent-browser fill` can visually collapse spacing in some views; canonical check is post-send DOM verification.
+- If editing an existing scheduled message with image, prefer message context menu `Edit` and update caption text first.
+- Use `Replace an attachment` only when image itself must be changed.
+
+### Step 3.1: Post-send Validation (Required)
+
+After send/edit, run validation in scheduled queue:
+
+```bash
+# 1) Ensure scheduled queue URL
+agent-browser get url
+
+# 2) Find target messages by keyword (e.g., URL/domain)
+agent-browser eval "(() => {
+  const msgs=[...document.querySelectorAll('[id^=\"message-\"]')]
+    .filter(m => m.id !== 'message-input-text')
+    .filter(m => (m.innerText||'').includes('appstoreprice.org'));
+  return msgs.map(m => ({
+    id:m.id,
+    time:(m.querySelector('.message-time')?.textContent||'').trim(),
+    // Validate real image media, not only tiny preview icon
+    hasBigImage:[...m.querySelectorAll('img,.media-inner,.full-media')]
+      .some(el => el.getBoundingClientRect().width > 120 || el.getBoundingClientRect().height > 120),
+    // Validate blank lines were preserved
+    hasDoubleBreak:(m.innerText||'').includes('\\n\\n')
+  }));
+})()"
+```
+
+Required pass conditions:
+- Exactly one target draft remains.
+- `hasBigImage = true`
+- `hasDoubleBreak = true`
+- Final title has no debug prefix (e.g. remove `【带图版】` before finalizing).
+
+### Step 3.2: Safe Edit Flow for Existing Scheduled Draft (Image Caption)
+
+When draft exists but formatting is wrong, edit in-place instead of re-uploading:
+
+```bash
+# 1) Find target draft (exclude input area)
+agent-browser eval "(() => {
+  const m=[...document.querySelectorAll('[id^=\"message-\"]')]
+    .filter(x => x.id !== 'message-input-text')
+    .find(x => (x.innerText||'').includes('appstoreprice.org'));
+  return m?.id || null;
+})()"
+
+# 2) Open message context menu (not header More actions)
+# If ref click is unstable, use DOM contextmenu:
+agent-browser eval "(() => {
+  const m=[...document.querySelectorAll('[id^=\"message-\"]')]
+    .filter(x => x.id !== 'message-input-text')
+    .find(x => (x.innerText||'').includes('appstoreprice.org'));
+  if (!m) return {ok:false};
+  const r=m.getBoundingClientRect();
+  m.dispatchEvent(new MouseEvent('contextmenu',{
+    bubbles:true,cancelable:true,button:2,clientX:r.left+20,clientY:r.top+20
+  }));
+  return {ok:true,id:m.id};
+})()"
+
+# 3) Click Edit and rewrite caption via innerHTML to preserve blank lines
+agent-browser click @eEDIT
+agent-browser eval "(() => {
+  const msg = `Title\nhttps://example.com\n\nParagraph 1...\n\nParagraph 2...\n\n#tools`;
+  const box=[...document.querySelectorAll('[contenteditable=\"true\"][aria-label=\"Broadcast\"]')]
+    .find(el => el.getBoundingClientRect().width > 100);
+  if (!box) return {ok:false};
+  box.innerHTML = msg.replace(/\n/g,'<br>');
+  box.dispatchEvent(new Event('input',{bubbles:true}));
+  return {ok:true};
+})()"
+agent-browser click @eSAVE
+```
+
+Use `Replace an attachment` only when image itself must be replaced.
+
+### Step 3.3: Duplicate Cleanup (Required when retries happened)
+
+If multiple drafts exist for same URL/content:
+1. Keep newest or explicitly requested one.
+2. Delete all other duplicates via context menu `Delete`.
+3. Re-run Step 3.1 validation until only one target draft remains.
 
 ### Step 4: Save session (first time only)
 
@@ -369,6 +553,73 @@ agent-browser --state ~/.claude/telegram-session.json open ...
 
 **Solution**: Use Markdown format `[text](URL)` instead of HTML or plain URLs
 
+### Wrong app received paste content
+
+**Problem**: Image/text was pasted into notes/editor/terminal instead of Telegram.
+
+**Root cause**: Global AppleScript keystroke paste used while non-browser app was frontmost.
+
+**Solution**:
+```bash
+# Never use AppleScript keystroke paste for Telegram posting
+# Use only:
+agent-browser click @eXX   # Broadcast textbox
+agent-browser press Meta+v
+```
+
+Then confirm attachment editor appears:
+```bash
+agent-browser snapshot -i | grep -E 'Cancel attachments|Add a caption|Next'
+```
+
+### Image appears missing after scheduling
+
+**Problem**: Draft seems text-only even after upload.
+
+**Solution**:
+1. Run Step 3.1 validation and check `hasBigImage`.
+2. If `hasBigImage=false`, recreate the draft using Method 3.
+3. Delete text-only duplicates (Step 3.3).
+
+### Open URL lands on `/a/` instead of target hash
+
+**Problem**: `agent-browser open https://web.telegram.org/a/#<id>_scheduled` shows `https://web.telegram.org/a/`.
+
+**Root cause**: Telegram Web restores previous state and ignores hash on some sessions.
+
+**Solution**:
+1. Use Step 2.1 recovery flow.
+2. Search + click channel card, then click `Open scheduled messages`.
+3. Verify URL contains `#<id>_scheduled` before continuing.
+
+### `agent-browser click` gets stuck
+
+**Problem**: click command hangs on dynamic elements (menus/overlays).
+
+**Solution**:
+```bash
+# 1) Stop stuck click process
+ps aux | rg 'agent-browser click'
+kill <PID>
+
+# 2) Retry with smaller single steps (no long && chain)
+agent-browser snapshot -i
+agent-browser click @eXX
+sleep 1
+agent-browser snapshot -i
+```
+
+### Wrong `More actions` menu opened
+
+**Problem**: Clicking `More actions` opens channel settings instead of draft actions.
+
+**Root cause**: Header `More actions` was clicked, not message context menu.
+
+**Solution**:
+1. Right-click target message bubble.
+2. Use context menu entries: `Edit`, `Delete`, `Reschedule`.
+3. Never use header menu for draft edit/delete.
+
 ### Message box not found
 
 **Problem**: `textbox "Message"` not in snapshot
@@ -405,6 +656,9 @@ sleep 2
 3. **Use JavaScript for content**: Preserves formatting correctly
 4. **Wait for page load**: Add `sleep 2` after opening page
 5. **Check snapshot first**: Verify elements exist before interacting
+6. **Validate with DOM, not list preview**: Chat list may collapse line breaks; validate in message DOM
+7. **Do not leave debug prefixes**: Remove markers like `【带图版】` before final submission
+8. **Treat retries as transactional**: If retry happened, always dedupe before finishing
 
 ## Security Notes
 
@@ -423,11 +677,13 @@ sleep 2
 ---
 
 **Created**: 2026-02-09
-**Updated**: 2026-02-09
-**Version**: 2.1.0
+**Updated**: 2026-03-04
+**Version**: 2.3.0
 **Author**: Claude Code Skill Writer
 
 **Changelog**:
+- v2.3.0: Added robust custom-target navigation (`/a/` hash-drop recovery), safe message-level edit flow, validation filter to exclude `message-input-text`, anti-hang single-step execution guidance, and troubleshooting for wrong menu selection
+- v2.2.0: Added hard safety rules, image+caption workflow, mandatory post-send validation, duplicate cleanup flow, and paste-misfire troubleshooting
 - v2.1.0: Updated default target to scheduled messages, added link formatting guide
 - v2.0.0: Added session management and JavaScript-based formatting
 - v1.0.0: Initial release
